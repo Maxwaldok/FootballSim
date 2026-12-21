@@ -688,6 +688,22 @@ table.st tr[data-team]{cursor:pointer}
 .oab small{font-size:12.32px;opacity:.85;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .oab:disabled{background:#3b3e45;color:#8e9099}
 .ohint{text-align:center;font-size:13px;color:var(--t2);margin:8px 0 2px}
+/* v3.1 Advanced mode: the stats a created match shows */
+.adv{background:var(--card);border-radius:15.68px;padding:12px 12px 12px;margin-top:4px}
+.avh,.avr{display:grid;grid-template-columns:100px minmax(0,1fr) 100px;align-items:center;gap:6px}
+.avh{margin-bottom:4px}
+.avh .avt{display:flex;justify-content:center}
+.avh .avt>*{width:33.6px;height:33.6px}
+.avh .avl{color:var(--t2);font-size:13.44px}
+.avr{padding:4px 0}
+.avl{text-align:center;font-size:15.68px;line-height:20px;color:#dcdce3}
+.avc{display:flex;align-items:center;justify-content:center;position:relative}
+.avc i{font-style:normal;color:var(--t2);font-size:15.68px;position:absolute;right:0;top:50%;transform:translateY(-50%)}
+.inp.avn{height:42px;width:72px;text-align:center;padding:0 6px;font-size:17.92px;-moz-appearance:textfield}
+.avn::-webkit-inner-spin-button,.avn::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.avhint{margin-top:8px}
+.avx{color:#ffb4ab;margin-top:4px}
+.avx:empty{display:none}
 .otl{margin-top:8px}
 .ogr{display:grid;grid-template-columns:44px 26px minmax(0,1fr) 62px;align-items:center;gap:8px;padding:5px 0;border-top:1px solid #34373e}
 .ogr:first-child{border-top:0}
@@ -2569,6 +2585,7 @@ function simulate(opts) {
 
   const MIN = Math.ceil(total / 60) + 1;
   const streams = buildStats(RS('stats'), { H, A, lv, dd, lam, segs, ev, total, MIN });
+  if (fx && fx.st) fixStats(RS('fixst'), streams, fx.st, ev, segs, MIN);
   const final = { hs: sc.h, as: sc.a, et, pens: pens || null };
   return { seed, H, A, L, on, segs, total, ev, final, add: [add1, add2, add3, add4], streams, neutral, ko, penKicks, regEnd };
 }
@@ -2686,6 +2703,69 @@ function buildStats(R, c) {
     }
   }
   return out;
+}
+
+/* v3.1 Advanced mode: stats the user set ({shots:[h,a], sot:[h,a], poss:home %, pass:[h,a]}).
+   The minute-by-minute streams are rebuilt so the match ends exactly on those numbers and a live
+   match builds up to them: goals stay shots on target at their minute, the other shots follow
+   the rhythm the simulation gave each side. */
+function fixStats(R, out, st, ev, segs, MIN) {
+  const playing = m => { const t = m * 60 + 30; return segs.some(g => g.base != null && t >= g.s && t < g.e); };
+  const mins = []; for (let m = 0; m < MIN; m++) if (playing(m)) mins.push(m);
+  const F = MIN - 1;
+  if (!mins.length) return;
+  if (st.shots || st.sot) {
+    const goalMin = { h: [], a: [] };
+    ev.forEach(e => { if (e.k === 'goal' && !e.og) goalMin[e.s].push(Math.floor(e.t / 60)); });
+    const shots = { h: [], a: [] };
+    for (const s of ['h', 'a']) {
+      const i = s === 'h' ? 0 : 1, g = goalMin[s].length;
+      const sot = Math.max(g, Math.round(st.sot ? +st.sot[i] || 0 : out[s].sot[F]));
+      const all = Math.max(sot, Math.round(st.shots ? +st.shots[i] || 0 : out[s].shots[F]));
+      const n = all - g, on = sot - g;
+      const w = mins.map(m => 1 + 2 * Math.max(0, out[s].shots[m] - (m ? out[s].shots[m - 1] : 0)));
+      const tot = w.reduce((a, b) => a + b, 0);
+      const pick = [];
+      for (let k = 0; k < n; k++) { let x = R.f() * tot, j = 0; while (j < w.length - 1 && (x -= w[j]) > 0) j++; pick.push(mins[j]); }
+      const order = pick.map((_, k) => k);
+      for (let k = order.length - 1; k > 0; k--) { const j = Math.floor(R.f() * (k + 1)); [order[k], order[j]] = [order[j], order[k]]; }
+      const onSet = new Set(order.slice(0, on));
+      pick.forEach((m, k) => { const ty = onSet.has(k) ? 'on' : R.f() < .37 ? 'blk' : 'off'; shots[s].push({ m, ty, xg: ty === 'on' ? .04 + R.f() * .11 : ty === 'blk' ? .015 + R.f() * .045 : .015 + R.f() * .07 }); });
+      goalMin[s].forEach(m => shots[s].push({ m, ty: 'goal', xg: .2 + R.f() * .42 }));
+    }
+    for (const s of ['h', 'a']) {
+      const o = s === 'h' ? 'a' : 'h';
+      const C = { shots: 0, sot: 0, soff: 0, blk: 0, xg: 0, saves: 0 };
+      const mine = new Map(), theirs = new Map();
+      shots[s].forEach(x => mine.set(x.m, (mine.get(x.m) || []).concat(x)));
+      shots[o].forEach(x => { if (x.ty === 'on') theirs.set(x.m, (theirs.get(x.m) || 0) + 1); });
+      for (let m = 0; m < MIN; m++) {
+        (mine.get(m) || []).forEach(x => { C.shots++; C.xg += x.xg; if (x.ty === 'on' || x.ty === 'goal') C.sot++; else if (x.ty === 'blk') C.blk++; else C.soff++; });
+        C.saves += theirs.get(m) || 0;
+        const O = out[s];
+        O.shots[m] = C.shots; O.sot[m] = C.sot; O.soff[m] = C.soff; O.blk[m] = C.blk; O.xg[m] = C.xg; O.saves[m] = C.saves;
+        O.big[m] = Math.min(O.big[m], C.shots); O.wood[m] = Math.min(O.wood[m], C.soff);
+      }
+    }
+  }
+  if (st.poss != null && st.poss !== '') {
+    const P = clamp(Math.round(+st.poss), 0, 100), d = P - out.h.poss[F];
+    for (let m = 0; m < MIN; m++) { const v = clamp(out.h.poss[m] + d, 0, 100); out.h.poss[m] = v; out.a.poss[m] = 100 - v; }
+  }
+  if (st.pass) for (const s of ['h', 'a']) {
+    const T = Math.max(0, Math.round(+st.pass[s === 'h' ? 0 : 1] || 0)), O = out[s], was = O.pass[F];
+    if (was > 0) {
+      const f = T / was;
+      for (let m = 0; m < MIN; m++) {
+        const p = Math.round(O.pass[m] * f);
+        O.pass[m] = p; O.pacc[m] = Math.min(p, Math.round(O.pacc[m] * f));
+        O.long[m] = Math.min(p, Math.round(O.long[m] * f)); O.cross[m] = Math.min(p, O.cross[m]);
+      }
+    } else {
+      let k = 0;
+      for (let m = 0; m < MIN; m++) { if (playing(m)) k++; const p = Math.round(T * k / mins.length); O.pass[m] = p; O.pacc[m] = Math.round(p * .8); O.long[m] = Math.min(p, O.long[m]); O.cross[m] = Math.min(p, O.cross[m]); }
+    }
+  }
 }
 
 /* ---------- reading a generated match at a moment ---------- */
@@ -2958,7 +3038,7 @@ function addRound(c, key, pairs, twoLeg, R) {
     if (!x || !y) { c.m.push({ i: uid() + 'b' + ti, k: key, tie, bye: x || y, st: 2, h: x || y, a: null, r: null, d: dateAt(c.d0, startDay, 14 * 60) }); continue; }
     for (let l = 1; l <= legs; l++) {
       const home = l === 1 ? (twoLeg ? y : x) : x, away = l === 1 ? (twoLeg ? x : y) : y;
-      c.m.push(mk(c, home, away, { k: key, tie, l: twoLeg ? l : 0, d: dateAt(c.d0, startDay + (l - 1) * 7 + (ti % 2), ti % 2 ? 14 * 60 : 20 * 60), nt: !twoLeg && !c.o.qual && (c.mode === 'wc' || neutralFinal) ? 1 : 0 }));
+      c.m.push(mk(c, home, away, { k: key, tie, l: twoLeg ? l : 0, d: dateAt(c.d0, startDay + (l - 1) * 7 + (ti % 2), ti % 2 ? 14 * 60 : 20 * 60), nt: !twoLeg && !c.o.qual && (c.mode === 'wc' || neutralFinal || c.o.nv) ? 1 : 0 }));
     }
   }
   c.stg.push({ k: key, type: 'ko' });
@@ -4293,7 +4373,7 @@ function fullName(p) { return p ? p.n : 'Unknown'; }
 function pickT(seed, list) { return list[E.hash(seed) % list.length]; }
 function commentary(e, G, T) {
   const tn = s => U.tn(s === 'h' ? T.h : T.a);
-  const venue = T.h.venue || 'the stadium';
+  const venue = T.vn || T.h.venue || 'the stadium'; // T.vn: the ground of a game at a neutral venue
   const side = s => s === 'h' ? 'home' : 'away';
   const P = fullName(e.p), seed = G.seed + ':' + e.t + ':' + e.k;
   if (e.k === 'goal') {
@@ -4330,8 +4410,8 @@ function evVM(e, G, T) {
   if (e.k === 'penmiss') return { k: 'penmiss', saved: e.saved, min, persons: [persFor(e.p, e.s, G)], text: commentary(e, G, T), t: e.t };
   return null;
 }
-function timelineVM(G, t, m) {
-  const T = { h: team(G.H.id), a: team(G.A.id) };
+function timelineVM(G, t, m, vn) {
+  const T = { h: team(G.H.id), a: team(G.A.id), vn };
   const items = [];
   const scoreLine = sc => `${U.tn(T.h)}  ${sc[0]}  -  ${sc[1]}  ${U.tn(T.a)}`;
   for (const e of G.ev) {
@@ -4368,8 +4448,8 @@ function timelineVM(G, t, m) {
   items.push({ mark: 1, label: 'PRE MATCH' });
   return items;
 }
-function keyMomentsVM(G, t) {
-  const T = { h: team(G.H.id), a: team(G.A.id) };
+function keyMomentsVM(G, t, vn) {
+  const T = { h: team(G.H.id), a: team(G.A.id), vn };
   const out = [];
   for (const e of G.ev) { if (e.t > t) break; if (['goal', 'yc', 'rc', 'y2', 'var', 'penmiss'].includes(e.k)) { const v = evVM(e, G, T); if (v) out.push(v); } }
   return out.reverse().slice(0, 10);
@@ -4733,7 +4813,7 @@ function playerRow(p, i, ctry, opt) {
 
 /* ---------- new single match ---------- */
 function viewNewMatch(kind) {
-  if (!UIS.wz || UIS.wz.t !== 'm' || UIS.wz.kind !== kind) UIS.wz = { t: 'm', kind, h: null, a: null, nt: false, ko: false, legs: 1, live: true, sp: S.prefs.speed || 30, res: Object.assign({ hs: 0, as: 0, et: false, ph: 0, pa: 0, goals: [] }, ordOn() ? ordBlank() : {}), res2: Object.assign({ hs: 0, as: 0, et: false, ph: 0, pa: 0, goals: [] }, ordOn() ? ordBlank() : {}) };
+  if (!UIS.wz || UIS.wz.t !== 'm' || UIS.wz.kind !== kind) UIS.wz = { t: 'm', kind, h: null, a: null, nt: false, ko: false, legs: 1, live: kind !== 'c', sp: S.prefs.speed || 30, res: Object.assign({ hs: 0, as: 0, et: false, ph: 0, pa: 0, goals: [] }, ordOn() ? ordBlank() : {}), res2: Object.assign({ hs: 0, as: 0, et: false, ph: 0, pa: 0, goals: [] }, ordOn() ? ordBlank() : {}) };
   const w = UIS.wz;
   const create = kind === 'c';
   if (S.teams.size < 2) return { top: topFor(create ? 'create match' : 'simulate match', 'matches', { back: true }), body: `<div class="hero"><h1>${create ? 'Create match' : 'Simulate match'}</h1><p>You need at least two clubs.</p></div>` + sampleEmpty() };
@@ -4755,9 +4835,10 @@ function viewNewMatch(kind) {
       h += `<div class="legh">First leg <span>${esc(U.tn(H))} vs ${esc(U.tn(A))}</span></div><div data-rf="1">${resultForm(w.res, H, A, false, null)}</div>`;
       h += `<div class="legh">Second leg <span>${esc(U.tn(A))} vs ${esc(U.tn(H))}</span></div><div data-rf="2">${resultForm(w.res2, A, H, true, { type: 'leg2', first: [c1.a, c1.h] })}</div>`;
     } else if (create) h += `<div data-rf="1">${resultForm(w.res, H, A, w.ko, null)}</div>`;
+    if (create) h += `<div class="fld"><span class="flab">How</span><div class="seg"><button class="${!w.live ? 'on' : ''}" data-wlive="0">Save result</button><button class="${w.live ? 'on' : ''}" data-wlive="1">Watch it live</button></div>${w.live ? `<div class="hint">It plays out live like any match and finishes on the result you set${w.legs === 2 ? '. The first leg kicks off now; you start the second leg when you want' : ''}.</div>` : ''}</div>${w.live ? speedField(w) : ''}`;
     else h += `<div class="fld"><span class="flab">How</span><div class="seg"><button class="${w.live ? 'on' : ''}" data-wlive="1">Watch live</button><button class="${!w.live ? 'on' : ''}" data-wlive="0">Result now</button></div></div>
       ${w.live ? `<div class="fld"><span class="flab">Simulation speed</span><div class="seg">${SPEEDS.map(s => `<button class="${w.sp === s ? 'on' : ''}" data-wsp="${s}">${s}×</button>`).join('')}</div><div class="hint">${speedHint(w.sp)}</div></div>` : ''}`;
-    h += `<button class="pbtn${create ? ' sec2' : ''}" data-act="${create ? 'match-save' : 'match-start'}">${create ? 'Save result' : w.live ? I.play + ' Kick off' : I.bolt + ' Simulate'}</button>`;
+    h += `<button class="pbtn${create && !w.live ? ' sec2' : ''}" data-act="${create ? 'match-save' : 'match-start'}">${create ? (w.live ? I.play + ' Kick off' : 'Save result') : w.live ? I.play + ' Kick off' : I.bolt + ' Simulate'}</button>`;
   } else if (w.h && w.h === w.a) h += `<div class="hint" style="color:#ffb4ab">Choose two different teams.</div>`;
   h += `</div>`;
   return { top: topFor(create ? 'create match' : 'simulate match', 'matches', { back: true }), body: h };
@@ -4766,7 +4847,7 @@ function speedHint(sp) { const mins = 90 / sp; return `A 90 minute match takes a
 
 /* result entry form (shared by single matches and tournament matches) */
 function resultForm(r, H, A, ko, koInfo) {
-  if (r.ord) return ordEditor(r, H, A, ko ? (koInfo || { type: 'single' }) : null);
+  if (r.ord) return ordEditor(r, H, A, ko ? (koInfo || { type: 'single' }) : null) + advBlock(r, H, A);
   const stp = (k, v) => `<div class="stp"><button data-rs="${k}" data-d="-1" aria-label="Minus">−</button><output>${v}</output><button data-rs="${k}" data-d="1" aria-label="Plus">+</button></div>`;
   const need = ko && levelAfter(r, koInfo);
   let h = `<div class="re"><div class="tm"><div class="cbox">${U.crest(H)}</div><b>${esc(U.tn(H))}</b>${stp('hs', r.hs)}</div><div class="tm"><div class="cbox">${U.crest(A)}</div><b>${esc(A.name)}</b>${stp('as', r.as)}</div></div>`;
@@ -4790,7 +4871,7 @@ function resultForm(r, H, A, ko, koInfo) {
     });
     h += `</div><div class="hint">Leave empty for random scorers and minutes.</div></div>`;
   }
-  return h;
+  return h + advBlock(r, H, A);
 }
 function levelAfter(r, koInfo) {
   if (koInfo && koInfo.type === 'leg2') return r.hs + koInfo.first[0] === r.as + koInfo.first[1];
@@ -4892,6 +4973,7 @@ function modeOptions(w, n) {
   } else {
     h += `<div class="fld"><span class="flab">Ties</span>${seg('twoLeg', [[0, 'One match'], [1, 'Two legs']], o.twoLeg ? 1 : 0)}</div>`;
     h += `<label class="chk"><input type="checkbox" data-wc="seed"${o.seed ? ' checked' : ''}> Seed by level (best teams meet late)</label>`;
+    if (w.mode === 'cup' && !o.twoLeg) h += `<label class="chk"><input type="checkbox" data-wc="nv"${o.nv ? ' checked' : ''}> Neutral venues (every game at another club’s stadium)</label>`;
   }
   return h;
 }
@@ -4913,7 +4995,7 @@ function compSummary(w) {
   if (w.mode === 'wc') return '32 teams, 64 matches: 48 in the groups and 16 in the knockout rounds.';
   if (w.mode === 'cu') return cuSummary(w);
   if (w.mode === 'lg' || w.mode === 'pl') { const legs = o.legs || 2; return `${n} teams, ${(n - 1 + (n % 2)) * legs} matchdays, ${n * (n - 1) / 2 * legs} matches.`; }
-  return `${n} teams, ${Math.log2(n)} rounds, ${n - 1} matches${o.twoLeg ? ', two-legged ties (the final is one match)' : ''}.`;
+  return `${n} teams, ${Math.log2(n)} rounds, ${n - 1} matches${o.twoLeg ? ', two-legged ties (the final is one match)' : w.mode === 'cup' && o.nv ? ', all at neutral venues' : ''}.`;
 }
 
 /* ---------- tournament page ---------- */
@@ -5125,6 +5207,7 @@ function viewMatch(mid, cid, tab) {
   tab = tab || matchDefTab();
   if (!tabs.find(x => x.k === tab)) tab = 'ov';
   const H = team(m.h), A = team(m.a);
+  const vn = m.nt ? (v => v === 'Neutral venue' ? 'the neutral venue' : v.split(', ')[0])(venueOf(m, c)) : null;
   let h = U.matchHeader(vm);
   if (!vm.goals && !vm.reds && !vm.agg) { /* no scorers box */ }
   h += U.chips(tabs, tab);
@@ -5137,7 +5220,7 @@ function viewMatch(mid, cid, tab) {
     if (!c && m.leg) h += legCard(m);
     h += `<div class="kv"><b>Venue:</b> ${esc(venueOf(m, c))}<br><b>Timezone:</b> All times are in ${esc(TZ)}</div><div class="band"></div>`;
     if (G) {
-      const km = keyMomentsVM(G, t);
+      const km = keyMomentsVM(G, t, vn);
       h += U.section('ms', 'Match stats', U.statsBlock(statsVM(G, t), 'key', true) + `<button class="seeall" data-tab="st">See all stats ${I.chevR}</button>`);
       if (km.length) h += U.section('km', 'Key moments', U.keyMoments(km));
     }
@@ -5149,7 +5232,7 @@ function viewMatch(mid, cid, tab) {
       h += U.section('sd', 'Standings', U.table({ rows, hl: [m.h, m.a] }) + `<button class="seeall" data-tab="sd">See full standings ${I.chevR}</button>`);
     }
   } else if (tab === 'tl') {
-    h += G ? U.timeline(timelineVM(G, t, m)) : U.timeline([]);
+    h += G ? U.timeline(timelineVM(G, t, m, vn)) : U.timeline([]);
   } else if (tab === 'lu') {
     if (G) h += U.lineups(lineupsVM(G, t), UIS.ltab);
     else h += previewLineups(m, c);
@@ -5473,7 +5556,11 @@ function legSync(m) {
   if (m.leg !== 1) return;
   const m2 = leg2Of(m); if (!m2) return;
   const r = m.st === 2 && m.r ? m.r.slice() : null;
-  if (JSON.stringify(m2.l1r || null) !== JSON.stringify(r)) { m2.l1r = r; Store.saveMatch(m2); }
+  // v3.1: a second-leg result set before the first leg was played only fits the first-leg score it was set for
+  let cleared = false;
+  if (m2.st === 0 && m2.man && m2.mf && r && (r[0] !== m2.mf[0] || r[1] !== m2.mf[1])) { m2.man = null; m2.mf = null; m2.s = null; cleared = true; }
+  if (cleared || JSON.stringify(m2.l1r || null) !== JSON.stringify(r)) { m2.l1r = r; Store.saveMatch(m2); }
+  if (cleared) setTimeout(() => toast('The second leg’s result you set was cleared, because the first leg’s score changed.'), 400);
 }
 
 function legSub(m) {
@@ -6047,6 +6134,73 @@ function plainSection() {
     <div class="inp ncpaste" data-plpaste contenteditable="true" role="textbox" aria-label="Paste a picture here">Tap here, then paste a picture</div></div></div>`;
 }
 
+/* ---------- v3.1: Advanced mode — the stats a created match shows ---------- */
+// r.adv: on/off; r.st: {shots:[h,a], sot:[h,a], poss:home %, pass:[h,a]}; r.stg: the goals r.st was last matched to
+const ADV_MAX = { shots: 60, sot: 60, poss: 100, pass: 2000 };
+function advGoals(r) { if (r.ord) { const c = ordCount(r); return [c.h, c.a]; } return [r.hs || 0, r.as || 0]; }
+// a goal is a shot on target: when goals are added or taken away, the shots move with them
+function advFollowGoals(r) {
+  const st = r.st, g = advGoals(r);
+  if (r.stg) for (const i of [0, 1]) {
+    const d = g[i] - r.stg[i];
+    if (d) { st.sot[i] = Math.max(g[i], st.sot[i] + d); st.shots[i] = Math.max(st.sot[i], st.shots[i] + d); }
+  }
+  r.stg = g;
+}
+function advProblem(r, H, A) {
+  if (!r.adv || !r.st) return '';
+  const st = r.st, g = advGoals(r), T = [H, A];
+  for (const i of [0, 1]) {
+    const nm = U.tn(T[i]);
+    if (st.sot[i] > st.shots[i]) return `${nm}: shots on target can’t be more than shots.`;
+    if (st.sot[i] < g[i]) return `${nm} scored ${g[i]}, so they need at least ${g[i]} shot${g[i] === 1 ? '' : 's'} on target.`;
+  }
+  return '';
+}
+// starting numbers: what the simulation gives this result
+function advDefaults(r, H, A, nt, koI) {
+  const man = r.ord ? ordToMan(r, koI) : manFromForm(r, !!koI, koI);
+  const G = E.gen({ seed: (Math.random() * 4294967295) >>> 0, home: H, away: A, neutral: !!nt, ko: koI || null, man });
+  const s = E.statsAt(G, G.total), n = (x, k) => Math.round(x[k] || 0);
+  return { shots: [n(s.h, 'shots'), n(s.a, 'shots')], sot: [n(s.h, 'sot'), n(s.a, 'sot')], poss: Math.round(s.h.poss), pass: [n(s.h, 'pass'), n(s.a, 'pass')] };
+}
+function addStats(man, r) {
+  if (r.adv && r.st) { const st = r.st; man.st = { shots: st.shots.slice(), sot: st.sot.slice(), poss: st.poss, pass: st.pass.slice() }; }
+  return man;
+}
+function advBlock(r, H, A) {
+  let h = `<label class="chk"><input type="checkbox" data-adv${r.adv ? ' checked' : ''}> Advanced mode: set the match stats</label>`;
+  if (!r.adv || !r.st) return h;
+  advFollowGoals(r);
+  const st = r.st;
+  const box = (k, s, v, lab) => `<input class="inp avn" type="number" inputmode="numeric" min="0" max="${ADV_MAX[k]}" step="1" data-st="${k}" data-sd="${s}" value="${v}" aria-label="${esc(lab)}">`;
+  const row = (k, lab) => {
+    const hv = k === 'poss' ? st.poss : st[k][0], av = k === 'poss' ? 100 - st.poss : st[k][1], pc = k === 'poss' ? '<i>%</i>' : '';
+    return `<div class="avr"><span class="avc">${box(k, 'h', hv, U.tn(H) + ' ' + lab)}${pc}</span><span class="avl">${lab}</span><span class="avc">${box(k, 'a', av, U.tn(A) + ' ' + lab)}${pc}</span></div>`;
+  };
+  h += `<div class="adv"><div class="avh"><span class="avt">${U.crest(H)}</span><span class="avl">Match stats</span><span class="avt">${U.crest(A)}</span></div>${row('shots', 'Shots')}${row('sot', 'Shots on target')}${row('poss', 'Possession')}${row('pass', 'Passes')}`;
+  h += `<div class="hint avhint">Goals count as shots on target. These numbers show in Overview and Stats, and build up minute by minute when the match plays live.</div><div class="hint avx">${esc(advProblem(r, H, A))}</div></div>`;
+  return h;
+}
+// typing a number: keep it in range, mirror possession, refresh the warning
+function advInput(t, ed, final) {
+  const st = ed.r.st; if (!st) return;
+  const k = t.dataset.st, i = t.dataset.sd === 'h' ? 0 : 1;
+  let v = t.value === '' ? null : Math.round(+t.value);
+  if (v == null || !isFinite(v)) { if (final) t.value = k === 'poss' ? (i ? 100 - st.poss : st.poss) : st[k][i]; return; }
+  v = Math.max(0, Math.min(ADV_MAX[k], v));
+  if (k === 'poss') {
+    st.poss = i ? 100 - v : v;
+    const other = t.closest('.adv').querySelector(`[data-st="poss"][data-sd="${i ? 'h' : 'a'}"]`);
+    if (other) other.value = i ? st.poss : 100 - st.poss;
+  } else st[k][i] = v;
+  if (final) t.value = v;
+  const ex = t.closest('.adv').querySelector('.avx'); if (ex) ex.textContent = advProblem(ed.r, ed.H, ed.A);
+}
+
+/* ---------- v3.1: a created match played live — it ends on the result that was set ---------- */
+function speedField(w) { return `<div class="fld"><span class="flab">Simulation speed</span><div class="seg">${SPEEDS.map(s => `<button class="${w.sp === s ? 'on' : ''}" data-wsp="${s}">${s}×</button>`).join('')}</div><div class="hint">${speedHint(w.sp)}</div></div>`; }
+
 /* ======================= simulation actions ======================= */
 function startMatch(m, c) { m.s = null; m.man = m.man || null; const G = genM(m, c); m.s = E.summarize(G); return G; }
 function finishMatch(m, c, G) {
@@ -6377,11 +6531,12 @@ function usedTeam(id) {
 function delComp(c) { qualKids(c).forEach(k => { Store.deleteComp(k); S.comps.delete(k.id); }); Store.deleteComp(c); S.comps.delete(c.id); }
 function legPair(m) { if (m.leg === 1) { const b = leg2Of(m); return b ? [m, b] : [m]; } if (m.leg === 2) { const a = leg1Of(m); return a ? [a, m] : [m]; } return [m]; }
 function firstLegLocked(m) { if (!m || m.leg !== 1) return false; const b = leg2Of(m); return !!(b && b.st >= 1); }
+// the result being edited where el is: the sheet's, or one of the Create match forms (first or second leg)
 function editorOf(el) {
-  if (el.closest('.sheet')) return { r: sheetCtx.r, koI: sheetCtx.koI, rerender: () => setSheetBody(sheetCtx.body()) };
+  if (el.closest('.sheet')) { const m = sheetCtx.m; return { r: sheetCtx.r, koI: sheetCtx.koI, H: team(m.h), A: team(m.a), nt: !!m.nt, rerender: () => setSheetBody(sheetCtx.body()) }; }
   const w = UIS.wz; const rf = el.closest('[data-rf]');
-  if (rf && rf.dataset.rf === '2') { const r1 = w.res, c1 = r1.ord ? ordCount(r1) : { h: r1.hs, a: r1.as }; return { r: w.res2, koI: { type: 'leg2', first: [c1.a, c1.h] }, rerender: softRender }; }
-  return { r: w.res, koI: w.legs === 2 ? null : (w.ko ? { type: 'single' } : null), rerender: softRender };
+  if (rf && rf.dataset.rf === '2') { const r1 = w.res, c1 = r1.ord ? ordCount(r1) : { h: r1.hs, a: r1.as }; return { r: w.res2, koI: { type: 'leg2', first: [c1.a, c1.h] }, H: team(w.a), A: team(w.h), nt: false, rerender: softRender }; }
+  return { r: w.res, koI: w.legs === 2 ? null : (w.ko ? { type: 'single' } : null), H: team(w.h), A: team(w.a), nt: w.legs === 2 ? false : !!w.nt, rerender: softRender };
 }
 function newMatchDoc(w) {
   return { id: 'm' + uid(), h: w.h, a: w.a, nt: !!w.nt, ko: !!w.ko, mk: w.kind, sd: (Math.random() * 4294967295) >>> 0, st: 0, r: null, d: now(), c: now() };
@@ -6390,9 +6545,12 @@ function resultSheet(c, m) {
   const H = team(m.h), A = team(m.a);
   const koI = c ? E.koOptsFor(c, m) : singleKo(m);
   const koI2 = koI;
-  const r = ordOn() ? ordFrom(m, c) : { hs: m.st === 2 && m.r ? m.r[0] : 0, as: m.st === 2 && m.r ? m.r[1] : 0, et: !!m.e, ph: m.p ? m.p[0] : 0, pa: m.p ? m.p[1] : 0, goals: [] };
+  const mn = m.st === 0 && m.man && !m.man.ord ? m.man : null; // a result set earlier for a game not played yet
+  const r = ordOn() ? ordFrom(m, c) : mn ? { hs: mn.hs, as: mn.as, et: !!mn.et, ph: mn.pens ? mn.pens[0] : 0, pa: mn.pens ? mn.pens[1] : 0, goals: [] } : { hs: m.st === 2 && m.r ? m.r[0] : 0, as: m.st === 2 && m.r ? m.r[1] : 0, et: !!m.e, ph: m.p ? m.p[0] : 0, pa: m.p ? m.p[1] : 0, goals: [] };
+  if (m.man && m.man.st) { const s = m.man.st; r.adv = true; r.st = { shots: s.shots.slice(), sot: s.sot.slice(), poss: s.poss, pass: s.pass.slice() }; r.stg = advGoals(r); }
   const ctx = { kind: 'result', c, m, r, koI: koI2 };
-  const body = () => `<div class="frm" style="padding-top:15.68px">${resultForm(r, H, A, !!koI, koI)}<div class="hint" id="rerr"></div><div class="btns"><button class="pbtn" data-act="res-save">Save result</button>${m.st === 0 ? `<button class="pbtn sec2" data-act="res-sim">${I.bolt} Simulate instead</button>` : ''}</div></div>`;
+  const canLive = m.st === 0 && legReady(m);
+  const body = () => `<div class="frm" style="padding-top:15.68px">${resultForm(r, H, A, !!koI, koI)}<div class="hint" id="rerr"></div><div class="btns"><button class="pbtn" data-act="res-save">Save result</button>${canLive ? `<button class="pbtn sec2" data-act="res-live">${I.play} Watch it live</button>` : ''}${m.st === 0 ? `<button class="pbtn sec2" data-act="res-sim">${I.bolt} Simulate instead</button>` : ''}</div></div>`;
   ctx.body = body;
   openSheet(m.st === 2 ? 'Change result' : 'Enter result', body(), { ctx });
 }
@@ -6454,7 +6612,8 @@ const ACT = {
   },
   'match-save'() {
     const w = UIS.wz; if (!w.h || !w.a || w.h === w.a) return;
-    const r = w.res;
+    const r = w.res, H = team(w.h), A = team(w.a);
+    const live = () => { S.prefs.speed = w.sp; Store.savePrefs(); };
     if (w.legs === 2) {
       const r2 = w.res2;
       if (r.ord) { const p1 = ordProblem(r, null); if (p1) { toast('First leg: ' + p1); return; } }
@@ -6462,19 +6621,32 @@ const ACT = {
       const k2 = { type: 'leg2', first: [c1.a, c1.h] };
       if (r2.ord) { const p2 = ordProblem(r2, k2); if (p2) { toast('Second leg: ' + p2); return; } }
       else if (levelAfter(r2, k2) && r2.ph === r2.pa) { toast('Second leg: the aggregate is level, so enter a penalty shootout winner.'); return; }
+      const a1 = advProblem(r, H, A), a2 = advProblem(r2, A, H);
+      if (a1) { toast('First leg: ' + a1); return; } if (a2) { toast('Second leg: ' + a2); return; }
       const [m1, m2] = newLegs(w);
-      m1.d = now() - 7 * 864e5; m1.man = r.ord ? ordToMan(r, null) : manFromForm(r, false, null);
+      m1.man = addStats(r.ord ? ordToMan(r, null) : manFromForm(r, false, null), r);
+      m2.man = addStats(r2.ord ? ordToMan(r2, k2) : manFromForm(r2, true, k2), r2);
+      if (w.live) {
+        // the first leg plays now; the second keeps its result until it is started
+        m2.mf = [c1.h, c1.a];
+        S.matches.set(m1.id, m1); S.matches.set(m2.id, m2); Store.saveMatch(m2);
+        live(); playMatchLive(m1, null);
+        UIS.wz = null; go('match-' + m1.id); return;
+      }
+      m1.d = now() - 7 * 864e5;
       S.matches.set(m1.id, m1); const G1 = genM(m1, null); m1.s = E.summarize(G1); finishMatch(m1, null, G1); m1.pd = m1.d; Store.saveMatch(m1);
-      m2.d = now(); m2.l1r = m1.r.slice(); m2.man = r2.ord ? ordToMan(r2, k2) : manFromForm(r2, true, k2);
+      m2.d = now(); m2.l1r = m1.r.slice();
       S.matches.set(m2.id, m2); const G2 = genM(m2, null); m2.s = E.summarize(G2); finishMatch(m2, null, G2); Store.saveMatch(m2);
       UIS.wz = null; go('match-' + m2.id); return;
     }
     const koS = w.ko ? { type: 'single' } : null;
     if (r.ord) { const pr = ordProblem(r, koS); if (pr) { toast(pr); return; } }
     else if (w.ko && levelAfter(r, null) && r.ph === r.pa) { toast('Enter a penalty shootout winner, or change the score.'); return; }
+    const ap = advProblem(r, H, A); if (ap) { toast(ap); return; }
     const m = newMatchDoc(w);
-    m.man = r.ord ? ordToMan(r, koS) : manFromForm(r, w.ko, null);
+    m.man = addStats(r.ord ? ordToMan(r, koS) : manFromForm(r, w.ko, null), r);
     S.matches.set(m.id, m);
+    if (w.live) { live(); playMatchLive(m, null); UIS.wz = null; go('match-' + m.id); return; }
     const G = genM(m, null); m.s = E.summarize(G); finishMatch(m, null, G);
     Store.saveMatch(m);
     UIS.wz = null;
@@ -6598,10 +6770,28 @@ const ACT = {
     const bad = msg => { const e = $('#rerr'); if (e) { e.textContent = msg; e.style.color = '#ffb4ab'; } };
     if (r.ord) { const pr = ordProblem(r, koI); if (pr) { bad(pr); return; } }
     else if (koI && levelAfter(r, koI) && r.ph === r.pa) { bad('A level knockout match needs a penalty shootout winner.'); return; }
-    m.man = r.ord ? ordToMan(r, koI) : manFromForm(r, !!koI, koI); m.s = null;
+    const ap = advProblem(r, team(m.h), team(m.a)); if (ap) { bad(ap); return; }
+    m.man = addStats(r.ord ? ordToMan(r, koI) : manFromForm(r, !!koI, koI), r); m.s = null;
+    if (!c && m.leg === 2) m.mf = null;
     const G = genM(m, c); m.s = E.summarize(G); finishMatch(m, c, G);
     if (c) { if (c.lv && c.lv.ids.includes(m.i)) c.lv.ids = c.lv.ids.filter(x => x !== m.i); E.advance(c, teamsMap()); Store.saveComp(c); } else Store.saveMatch(m);
     closeSheet(); justDone.add(m.i || m.id); softRender();
+  },
+  // v3.1: the result typed in, played out live
+  'res-live'() {
+    const ctx = sheetCtx; const { c, m, r, koI } = ctx;
+    const bad = msg => { const e = $('#rerr'); if (e) { e.textContent = msg; e.style.color = '#ffb4ab'; } };
+    if (m.st !== 0 || !legReady(m)) return;
+    if (r.ord) { const pr = ordProblem(r, koI); if (pr) { bad(pr); return; } }
+    else if (koI && levelAfter(r, koI) && r.ph === r.pa) { bad('A level knockout match needs a penalty shootout winner.'); return; }
+    const ap = advProblem(r, team(m.h), team(m.a)); if (ap) { bad(ap); return; }
+    if (c && c.lv) { bad('Another matchday of this tournament is being played live. Wait for it to finish.'); return; }
+    m.man = addStats(r.ord ? ordToMan(r, koI) : manFromForm(r, !!koI, koI), r); m.s = null;
+    if (!c && m.leg === 2) { m.mf = null; m.d = now(); }
+    closeSheet();
+    if (!playMatchLive(m, c)) return;
+    const href = c ? `cm-${c.id}-${m.i}` : 'match-' + m.id;
+    if (location.hash.replace(/^#/, '') === href) softRender(); else go(href);
   },
   'res-sim'() { const { c, m } = sheetCtx; closeSheet(); startMatch(m, c); finishMatch(m, c); if (c) { E.advance(c, teamsMap()); Store.saveComp(c); } else Store.saveMatch(m); justDone.add(m.i || m.id); softRender(); },
   'tl'() { setTab('tl'); },
@@ -6735,7 +6925,7 @@ function createComp(simAll) {
   if (w.mode === 'lg' || w.mode === 'pl') { o.legs = o.legs || 2; o.zones = wzZones(w).map(z => Object.assign({}, z)); if (w.mode === 'pl') o.wm = 'pl'; mode = 'lg'; }
   if (w.mode === 'wc') { o.gsize = o.gsize || 4; o.adv = o.adv || 2; o.twoLeg = !!o.twoLeg; }
   if (w.mode === 'wc48') { Object.assign(o, { gsize: 4, adv: 2, thirds: true, third: true, twoLeg: false, wm: 'wc48' }); mode = 'wc'; }
-  if (w.mode === 'cup') { o.twoLeg = !!o.twoLeg; o.seed = !!o.seed; o.size = ids.length; }
+  if (w.mode === 'cup') { o.twoLeg = !!o.twoLeg; o.seed = !!o.seed; o.size = ids.length; o.nv = !o.twoLeg && !!o.nv; }
   if (w.mode === 'cu') return createCustom(w, simAll);
   const d0 = new Date(); d0.setHours(0, 0, 0, 0);
   const c = E.createComp({ name: w.name.trim() || defaultCompName(w.mode), season: w.season.trim(), mode, kind: w.kind, teams: ids, opt: o, d0: d0.getTime() + DAY, teamDocs: teamsMap() });
@@ -6796,11 +6986,10 @@ document.addEventListener('click', e => {
   const wlg = t.closest('[data-wlegs]'); if (wlg) { UIS.wz.legs = +wlg.dataset.wlegs; softRender(); return; }
   const rs = t.closest('[data-rs]');
   if (rs) {
-    const inSheet = !!t.closest('.sheet');
-    const r = inSheet ? sheetCtx.r : UIS.wz.res;
+    const ed = editorOf(rs), r = ed.r;
     const k = rs.dataset.rs, d = +rs.dataset.d;
     r[k] = Math.max(0, Math.min(k === 'ph' || k === 'pa' ? 30 : 20, r[k] + d));
-    if (inSheet) setSheetBody(sheetCtx.body()); else softRender();
+    ed.rerender();
     return;
   }
   const mt = t.closest('[data-mtab]'); if (mt) { S.prefs.mtab = mt.dataset.mtab; Store.savePrefs(); softRender(); return; }
@@ -6839,10 +7028,17 @@ document.addEventListener('change', e => {
   }
   if (t.matches('[data-w]')) { UIS.wz[t.dataset.w] = t.checked; softRender(); return; }
   if (t.matches('[data-wc]')) { UIS.wz.o[t.dataset.wc] = t.checked; softRender(); return; }
-  if (t.matches('[data-r]')) { const inSheet = !!t.closest('.sheet'); const r = inSheet ? sheetCtx.r : UIS.wz.res; r.et = t.checked; if (inSheet) setSheetBody(sheetCtx.body()); else softRender(); return; }
+  if (t.matches('[data-r]')) { const ed = editorOf(t); ed.r.et = t.checked; ed.rerender(); return; }
+  if (t.matches('[data-adv]')) {
+    const ed = editorOf(t), r = ed.r;
+    r.adv = !!t.checked;
+    if (r.adv && !r.st) { r.st = advDefaults(r, ed.H, ed.A, ed.nt, ed.koI); r.stg = advGoals(r); }
+    ed.rerender(); return;
+  }
+  if (t.matches('[data-st]')) { advInput(t, editorOf(t), true); return; }
   if (t.matches('[data-og]')) { const ed = editorOf(t); const g = ed.r.seq[+t.dataset.og]; if (g) g.p = t.value; return; }
   if (t.matches('[data-om]')) { const ed = editorOf(t); const g = ed.r.seq[+t.dataset.om]; if (g) { g.m = t.value.trim(); ed.rerender(); } return; }
-  if (t.matches('[data-g]')) { const inSheet = !!t.closest('.sheet'); const r = inSheet ? sheetCtx.r : UIS.wz.res; const g = r.goals[+t.dataset.g] || (r.goals[+t.dataset.g] = {}); g[t.dataset.gf] = t.value; return; }
+  if (t.matches('[data-g]')) { const r = editorOf(t).r; const g = r.goals[+t.dataset.g] || (r.goals[+t.dataset.g] = {}); g[t.dataset.gf] = t.value; return; }
   if (t.matches('[data-f="country"],[data-f="form"],[data-f="c1"],[data-f="c2"]') && editing) { editing[t.dataset.f] = t.value; if (t.dataset.f === 'country') t.classList.remove('req'); if (t.dataset.f === 'c1' || t.dataset.f === 'c2') refreshCrestPreviews(); saveEditingSoon(); return; }
   if (t.matches('[data-pf]') && editing) { const i = +t.closest('[data-pi]').dataset.pi; const p = editing.pl[i]; if (!p) return; const f = t.dataset.pf; p[f] = (f === 'num' || f === 'age') ? (t.value === '' ? '' : Math.max(0, Math.min(99, Math.round(+t.value)))) : t.value; saveEditingSoon(); return; }
 });
@@ -6853,6 +7049,7 @@ document.addEventListener('input', e => {
   if (t.matches('[data-f="pickq"]')) { const side = sheetCtx.side; setSheetBody(teamPickerBody(t.value, side)); const n = $('[data-f="pickq"]'); if (n) { n.focus(); const l = n.value.length; try { n.setSelectionRange(l, l); } catch (x) { } } return; }
   if (t.matches('[data-wf]')) { UIS.wz[t.dataset.wf] = t.value; return; }
   if (t.matches('[data-om]')) { const ed = editorOf(t); const g = ed.r.seq[+t.dataset.om]; if (g) g.m = t.value.trim(); return; }
+  if (t.matches('[data-st]')) { advInput(t, editorOf(t), false); return; }
   if (t.matches('[data-zn]')) { const zs = wzEditZones(); const z = zs[+t.dataset.zn]; if (z) z.n = t.value; return; }
   if (t.matches('[data-f="cq"]')) { setSheetBody(countrySheet(t.value)); const n = $('[data-f="cq"]'); if (n) { n.focus(); const l = n.value.length; try { n.setSelectionRange(l, l); } catch (x) { } } return; }
   if (!editing) return;
