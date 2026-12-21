@@ -77,7 +77,7 @@ svg{display:block}
 .mc .nm{flex:1;margin-left:11.76px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15.68px}
 .mc .rc{display:inline-block;width:7.84px;height:10.53px;border-radius:1.68px;background:#e3001b;transform:rotate(14deg);margin-left:10.08px;vertical-align:-1px}
 .mc .sc{flex:none;margin-left:8.96px;font-size:15.68px;text-align:right;min-width:10.08px}
-.mc .tri{position:absolute;right:-24.75px;top:50%;margin-top:-3.47px;width:0;height:0;border-style:solid;border-width:4.82px 6.72px 4.82px 0;border-color:transparent #fff transparent transparent}
+.mc .tri{position:absolute;right:-24.75px;top:50%;margin-top:-5.2px;width:0;height:0;border-style:solid;border-width:4.82px 6.72px 4.82px 0;border-color:transparent #fff transparent transparent}
 .mc .dv{width:1px;height:67.19px;background:var(--div)}
 .mc .st{text-align:center;font-size:13.44px;line-height:17.92px;color:var(--t2)}
 .mc .st b{display:block;font-weight:400;color:#efeef4}
@@ -576,7 +576,7 @@ table.st tr[data-team]{cursor:pointer}
 .bxr .crs{width:19.3px;height:19.3px;flex:none}
 .bxn{flex:1;min-width:0;margin-left:5.7px;font-size:16.8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bxs{flex:none;margin-left:6px;font-size:16.8px;font-variant-numeric:tabular-nums}
-.bxr .tri{position:absolute;right:-11.7px;top:50%;margin-top:-4.82px;width:0;height:0;border-style:solid;border-width:4.82px 6.2px 4.82px 0;border-color:transparent #fff transparent transparent}
+.bxr .tri{position:absolute;right:-11.7px;top:50%;margin-top:-5.8px;width:0;height:0;border-style:solid;border-width:4.82px 6.2px 4.82px 0;border-color:transparent #fff transparent transparent}
 .bxl{position:absolute;pointer-events:none;border:0 solid #6b6f77}
 .bxl.v{border-width:1px 1px 1px 0}
 .bxl.h{height:0;border-top-width:1px}
@@ -4288,10 +4288,12 @@ function genM(m, c) {
   return G;
 }
 function finalOf(G) { return { r: [G.final.hs, G.final.as], p: G.final.pens || null, e: G.final.et ? 1 : 0 }; }
+// the winner of this game: a shootout decides it when there was one (a second leg won 5-3 but lost
+// on penalties is the shootout winner's); otherwise the goals; a draw has none
 function winnerOf(m) {
   if (m.st !== 2 || !m.r) return null;
-  if (m.r[0] !== m.r[1]) return m.r[0] > m.r[1] ? 'h' : 'a';
   if (m.p) return m.p[0] > m.p[1] ? 'h' : 'a';
+  if (m.r[0] !== m.r[1]) return m.r[0] > m.r[1] ? 'h' : 'a';
   return null;
 }
 
@@ -4359,8 +4361,9 @@ function cardVM(m, c, href) {
   if (G) {
     for (const e of G.ev) { if (e.t > t) break; if (e.k === 'rc' || e.k === 'y2') vm[e.s].red = 1; }
   }
+  // a second leg's card shows who won this game; the aggregate line above it says who won the tie
   const ag = aggLine(m, c);
-  if (ag) { vm.agg = ag.txt; if (ag.win) vm.win = ag.win; }
+  if (ag) vm.agg = ag.txt;
   return vm;
 }
 function persFor(p, side, G, extra) {
